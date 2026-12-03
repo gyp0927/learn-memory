@@ -27,7 +27,7 @@ def _data_dir() -> Path:
 DATA_DIR = _data_dir()
 DB_PATH = DATA_DIR / "learn.db"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Learning steps: a card in the learning phase that gets a low rating is
 # re-shown shortly (same day) instead of being pushed to tomorrow.
@@ -124,6 +124,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE cards ADD COLUMN learning_step INTEGER NOT NULL DEFAULT 0"
             )
         conn.execute("PRAGMA user_version = 1")
+        ver = 1
+    if ver < 2:
+        # v1 -> v2: idempotency key on reviews (safe agent retries)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(reviews)")}
+        if "idempotency_key" not in cols:
+            conn.execute("ALTER TABLE reviews ADD COLUMN idempotency_key TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_idem "
+            "ON reviews(idempotency_key) WHERE idempotency_key IS NOT NULL"
+        )
+        conn.execute("PRAGMA user_version = 2")
 
 
 # ---------------------------------------------------------------- decks
@@ -166,13 +177,22 @@ def _deck_id(conn: sqlite3.Connection, name: str | None) -> int | None:
 
 # ---------------------------------------------------------------- cards
 
+def _validate_card_text(front: str, back: str) -> None:
+    """Reject empty, identical, or answer-leaking content."""
+    if not front or not back:
+        raise ValueError("front/back must not be empty")
+    if front == back:
+        raise ValueError("front and back must differ")
+    if len(back) >= 2 and back in front:
+        raise ValueError("back appears verbatim in front (answer leak)")
+
+
 def card_add(conn: sqlite3.Connection, deck: str, front: str, back: str) -> dict:
     deck_id = _deck_id(conn, deck)
     if deck_id is None:
         raise ValueError("deck is required")
     front, back = front.strip(), back.strip()
-    if not front or not back:
-        raise ValueError("front/back must not be empty")
+    _validate_card_text(front, back)
     dup = conn.execute(
         "SELECT id FROM cards WHERE deck_id = ? AND front = ? AND back = ?",
         (deck_id, front, back),
@@ -198,8 +218,10 @@ def card_add_bulk(conn: sqlite3.Connection, deck: str, cards: list[dict]) -> dic
     for item in cards:
         front = str(item.get("front", "")).strip()
         back = str(item.get("back", "")).strip()
-        if not front or not back:
-            skipped.append({"item": item, "reason": "empty front/back"})
+        try:
+            _validate_card_text(front, back)
+        except ValueError as exc:
+            skipped.append({"item": item, "reason": str(exc)})
             continue
         dup = conn.execute(
             "SELECT id FROM cards WHERE deck_id = ? AND front = ? AND back = ?",
@@ -286,13 +308,17 @@ def get_card(conn: sqlite3.Connection, card_id: int) -> dict | None:
     return _card_dict(row) if row else None
 
 
-def submit_review(conn: sqlite3.Connection, card_id: int, rating: int) -> dict:
+def submit_review(conn: sqlite3.Connection, card_id: int, rating: int,
+                  idempotency_key: str | None = None) -> dict:
     """Apply a review.
 
     Learning steps: a card still in the learning phase (new, or already in
     short-step retry) rated below 3 comes back in LEARNING_STEP_MINUTES
     instead of tomorrow, up to MAX_LEARNING_STEPS times per day.
     Otherwise standard SM-2 day-based scheduling.
+
+    Idempotency: passing the same idempotency_key twice does not double-apply;
+    the second call returns the current card state with idempotent_replay=True.
     """
     import srs
 
@@ -302,6 +328,16 @@ def submit_review(conn: sqlite3.Connection, card_id: int, rating: int) -> dict:
     row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
     if row is None:
         raise ValueError(f"card not found: {card_id}")
+    if idempotency_key:
+        prev = conn.execute(
+            "SELECT id FROM reviews WHERE idempotency_key = ?", (idempotency_key,)
+        ).fetchone()
+        if prev:
+            card = get_card(conn, card_id)
+            assert card is not None
+            card["rating"] = rating
+            card["idempotent_replay"] = True
+            return card
 
     sm2 = srs.update(
         ease_factor=row["ease_factor"],
@@ -348,9 +384,9 @@ def submit_review(conn: sqlite3.Connection, card_id: int, rating: int) -> dict:
          new["lapses"], new["learning_step"], next_review, now, now, card_id),
     )
     conn.execute(
-        "INSERT INTO reviews (card_id, rating, interval_after, ef_after, reviewed_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (card_id, rating, interval_after, new["ease_factor"], now),
+        "INSERT INTO reviews (card_id, rating, interval_after, ef_after, reviewed_at, "
+        "idempotency_key) VALUES (?, ?, ?, ?, ?, ?)",
+        (card_id, rating, interval_after, new["ease_factor"], now, idempotency_key),
     )
     card = get_card(conn, card_id)
     assert card is not None
@@ -358,6 +394,29 @@ def submit_review(conn: sqlite3.Connection, card_id: int, rating: int) -> dict:
     card["next_review_at"] = next_review
     card["learning_step_retry"] = retry
     return card
+
+
+def history_get(conn: sqlite3.Connection, card_id: int) -> dict:
+    """Full review trail for one card: every rating, interval and EF after it."""
+    card = get_card(conn, card_id)
+    if card is None:
+        raise ValueError(f"card not found: {card_id}")
+    rows = conn.execute(
+        "SELECT rating, interval_after, ef_after, reviewed_at FROM reviews "
+        "WHERE card_id = ? ORDER BY reviewed_at ASC, id ASC",
+        (card_id,),
+    ).fetchall()
+    return {
+        "card_id": card_id,
+        "front": card["front"],
+        "back": card["back"],
+        "state": card["state"],
+        "ease_factor": card["ease_factor"],
+        "interval_days": card["interval_days"],
+        "lapses": card["lapses"],
+        "review_count": len(rows),
+        "reviews": [dict(r) for r in rows],
+    }
 
 
 # ---------------------------------------------------------------- stats
@@ -424,7 +483,8 @@ def stats(conn: sqlite3.Connection, deck: str | None = None) -> dict:
     acc_ok = accuracy_row["ok"] or 0
     accuracy = round(acc_ok / acc_total * 100, 1) if acc_total else None
 
-    # forecast: due counts for the next 7 days (day buckets)
+    # forecast: due counts for the next 7 days (day buckets),
+    # with learning-step re-tests broken out separately.
     forecast = []
     for i in range(7):
         d = (date.today() + timedelta(days=i)).isoformat()
@@ -432,12 +492,34 @@ def stats(conn: sqlite3.Connection, deck: str | None = None) -> dict:
             n = conn.execute(
                 "SELECT COUNT(*) FROM cards WHERE date(next_review) = ?", (d,)
             ).fetchone()[0]
+            n_learning = conn.execute(
+                "SELECT COUNT(*) FROM cards WHERE date(next_review) = ? AND learning_step > 0",
+                (d,),
+            ).fetchone()[0]
         else:
             n = conn.execute(
                 "SELECT COUNT(*) FROM cards WHERE deck_id = ? AND date(next_review) = ?",
                 (deck_id, d),
             ).fetchone()[0]
-        forecast.append({"date": d, "due": n})
+            n_learning = conn.execute(
+                "SELECT COUNT(*) FROM cards WHERE deck_id = ? AND date(next_review) = ? "
+                "AND learning_step > 0",
+                (deck_id, d),
+            ).fetchone()[0]
+        forecast.append({"date": d, "due": n, "learning_steps": n_learning})
+
+    # most forgotten cards: highest lapse counts first
+    if deck_id is None:
+        most_forgotten = conn.execute(
+            "SELECT id, front, back, lapses, state FROM cards WHERE lapses > 0 "
+            "ORDER BY lapses DESC, id ASC LIMIT 5"
+        ).fetchall()
+    else:
+        most_forgotten = conn.execute(
+            "SELECT id, front, back, lapses, state FROM cards WHERE deck_id = ? AND lapses > 0 "
+            "ORDER BY lapses DESC, id ASC LIMIT 5",
+            (deck_id,),
+        ).fetchall()
 
     return {
         "deck": deck or "all",
@@ -449,6 +531,7 @@ def stats(conn: sqlite3.Connection, deck: str | None = None) -> dict:
         "accuracy_pct": accuracy,
         "reviews_total": acc_total,
         "forecast_7d": forecast,
+        "most_forgotten": [dict(r) for r in most_forgotten],
     }
 
 
@@ -490,7 +573,7 @@ def export_data(conn: sqlite3.Connection, path: str | None = None) -> dict:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
 
     data = {
-        "version": 2,
+        "version": 3,
         "exported_at": now_str(),
         "decks": [dict(r) for r in conn.execute("SELECT * FROM decks")],
         "cards": [dict(r) for r in conn.execute("SELECT * FROM cards")],

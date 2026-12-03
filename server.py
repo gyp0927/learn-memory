@@ -63,12 +63,23 @@ def due_get(deck: str | None = None, limit: int = 50,
 
 
 @mcp.tool()
-def review_submit(card_id: int, rating: int) -> dict:
+def review_submit(card_id: int, rating: int, idempotency_key: str | None = None) -> dict:
     """Submit a review rating (0-5) for a card and get its new schedule.
     5=perfect instant recall, 4=correct slight hesitation, 3=correct with effort,
-    2=partial/wrong but familiar, 1=wrong but answer felt known, 0=blank."""
+    2=partial/wrong but familiar, 1=wrong but answer felt known, 0=blank.
+    Pass a unique idempotency_key per review to make retries safe: replaying the
+    same key never applies the review twice."""
     with db.connect() as conn:
-        return db.submit_review(conn, card_id, rating)
+        return db.submit_review(conn, card_id, rating, idempotency_key)
+
+
+@mcp.tool()
+def history_get(card_id: int) -> dict:
+    """Full review trail for one card: every past rating, the interval and
+    ease factor after each, plus current state and lapse count.
+    Use it to answer "how has this card been going?" and to spot chronic leeches."""
+    with db.connect() as conn:
+        return db.history_get(conn, card_id)
 
 
 # ---------------------------------------------------------------- stats / profile
@@ -76,7 +87,8 @@ def review_submit(card_id: int, rating: int) -> dict:
 @mcp.tool()
 def stats_get(deck: str | None = None) -> dict:
     """Study statistics: totals, state distribution, today's activity, streak,
-    accuracy, and a 7-day due forecast."""
+    accuracy, a 7-day due forecast (learning-step re-tests broken out), and the
+    most-forgotten (highest-lapse) cards."""
     with db.connect() as conn:
         return db.stats(conn, deck)
 

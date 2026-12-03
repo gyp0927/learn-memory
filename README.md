@@ -150,10 +150,12 @@ AI：✓ 记下来了（评分 0）。ephemeral = 短暂的、转瞬即逝的。
 ```bash
 python cli.py init                              # 初始化数据库
 python cli.py deck add 英语词汇                  # 建卡片组
-python cli.py card add 英语词汇 "abandon" "放弃"  # 加卡（自动去重）
+python cli.py card add 英语词汇 "abandon" "放弃"  # 加卡（自动去重 + 答案泄漏自检）
 python cli.py due                               # 看今天到期（含新卡额度）
 python cli.py due --max-new 5 --max-review 20   # 覆盖新卡/复习上限
 python cli.py review 1 5                        # 提交评分（0-5）
+python cli.py review 1 2 --idem abc-123         # 带幂等键，重试安全
+python cli.py history 1                         # 看一张卡的完整复习史
 python cli.py stats                             # 统计
 python cli.py export                            # 导出 JSON 备份
 python cli.py import backup.json                # 导入（去重合并）
@@ -166,10 +168,11 @@ python cli.py install-skill                     # 同步 SKILL.md 到 skills 目
 | 工具 | 作用 |
 |---|---|
 | `deck_create` / `deck_list` | 建 / 列卡片组（含到期数） |
-| `card_add` / `card_add_bulk` | 加卡 / 批量加卡（按内容去重） |
+| `card_add` / `card_add_bulk` | 加卡 / 批量加卡（去重 + 拒绝空卡、正反面相同、答案泄漏） |
 | `due_get` | 取到期卡；新卡额度默认 = 画像日限 − 今日已学，可用 `max_new`/`max_review` 覆盖；返回 `due_total`/`new_total`/`review_total`/`new_budget_left`/`truncated` |
-| `review_submit` | 提交评分 0-5，返回新调度；低分卡返回 `learning_step_retry: true`（10 分钟后重考） |
-| `stats_get` | 总数 / 掌握分布 / 今日活动 / 连续天数 / 正确率 / 7 天预测 |
+| `review_submit` | 提交评分 0-5，返回新调度；低分卡返回 `learning_step_retry: true`（10 分钟后重考）；可传 `idempotency_key` 使重试不会重复计分 |
+| `history_get` | 一张卡的完整复习史：每次评分、EF/间隔轨迹、lapse 数 |
+| `stats_get` | 总数 / 掌握分布 / 今日活动 / 连续天数 / 正确率 / 7 天预测（区分重考）/ 最易忘卡排行 |
 | `profile_get` / `profile_update` | 学习者画像（日新卡量 / 目标 / 水平） |
 | `export_data` / `import_data` | JSON 导出 / 导入（按内容去重合并） |
 
@@ -201,13 +204,15 @@ new ──首次评分──→ learning ──间隔 > 21 天──→ mastered
 
 ```
 learn-memory/
-├── server.py      # MCP server 入口（stdio，11 个工具）
+├── server.py      # MCP server 入口（stdio，12 个工具）
 ├── srs.py         # SM-2 调度引擎
 ├── db.py          # SQLite 存储层（WAL + busy_timeout + schema 迁移）
 ├── cli.py         # 命令行工具（含 install-skill）
 ├── SKILL.md       # agent 教学法（行为指南，唯一来源）
 ├── test_srs.py    # SM-2 单元测试（10 用例）
+├── test_db.py     # 存储层单元测试（17 用例，临时库隔离）
 ├── test_smoke.py  # MCP 连接冒烟测试
+├── .github/workflows/ci.yml  # CI：3.10/3.12 单测 + wheel 构建
 └── data/          # 运行时生成：learn.db、exports/
 ```
 
@@ -218,6 +223,7 @@ learn-memory/
 - 无网络请求、无遥测、无账号体系
 - 备份：复制 `data/learn.db`，或 `python cli.py export`
 - 多 agent 并发访问已用 WAL + busy_timeout 兜底
+- **时间按本机本地时区记录**：适合单机使用；换机器或改时区会导致"今天"边界错位。跨设备同步（Roadmap）会改用 UTC 存储
 
 ## Roadmap
 

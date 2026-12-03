@@ -2,18 +2,28 @@
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+SERVER = Path(__file__).resolve().parent / "server.py"
+
 
 async def main() -> None:
-    params = StdioServerParameters(command=sys.executable, args=[r"E:\mem\server.py"])
+    params = StdioServerParameters(command=sys.executable, args=[str(SERVER)])
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = await session.list_tools()
-            print("TOOLS:", [t.name for t in tools.tools])
+            names = {t.name for t in tools.tools}
+            print("TOOLS:", sorted(names))
+            expected = {
+                "deck_create", "deck_list", "card_add", "card_add_bulk",
+                "due_get", "review_submit", "history_get", "stats_get",
+                "profile_get", "profile_update", "export_data", "import_data",
+            }
+            assert expected <= names, f"missing tools: {expected - names}"
 
             for name, args in [
                 ("deck_list", {}),

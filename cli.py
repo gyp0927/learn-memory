@@ -7,6 +7,8 @@ Examples:
   python cli.py card add 英语词汇 "abandon" "放弃"
   python cli.py due --deck 英语词汇
   python cli.py review 1 5
+  python cli.py review 1 2 --idem 7f3a-...   # retry-safe
+  python cli.py history 1
   python cli.py stats
   python cli.py export
   python cli.py import data/exports/learn_export_xxx.json
@@ -65,7 +67,12 @@ def cmd_install_skill(args) -> None:
 
 def cmd_review(args) -> None:
     with db.connect() as conn:
-        _out(db.submit_review(conn, args.card_id, args.rating))
+        _out(db.submit_review(conn, args.card_id, args.rating, args.idem))
+
+
+def cmd_history(args) -> None:
+    with db.connect() as conn:
+        _out(db.history_get(conn, args.card_id))
 
 
 def cmd_stats(args) -> None:
@@ -125,6 +132,10 @@ def main() -> None:
     review = sub.add_parser("review")
     review.add_argument("card_id", type=int)
     review.add_argument("rating", type=int)
+    review.add_argument("--idem", default=None, help="idempotency key for safe retries")
+
+    history = sub.add_parser("history")
+    history.add_argument("card_id", type=int)
 
     stats = sub.add_parser("stats")
     stats.add_argument("--deck", default=None)
@@ -147,8 +158,9 @@ def main() -> None:
     args = p.parse_args()
     handlers = {
         "init": cmd_init, "deck": cmd_deck, "card": cmd_card, "due": cmd_due,
-        "review": cmd_review, "stats": cmd_stats, "export": cmd_export,
-        "import": cmd_import, "profile": cmd_profile, "install-skill": cmd_install_skill,
+        "review": cmd_review, "history": cmd_history, "stats": cmd_stats,
+        "export": cmd_export, "import": cmd_import, "profile": cmd_profile,
+        "install-skill": cmd_install_skill,
     }
     try:
         handlers[args.cmd](args)

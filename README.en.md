@@ -150,10 +150,12 @@ First run asks three questions (daily new cards / goal / current level) and stor
 ```bash
 python cli.py init                          # initialize database
 python cli.py deck add 英语词汇              # create a deck
-python cli.py card add 英语词汇 "abandon" "放弃"   # add a card (dedupes)
+python cli.py card add 英语词汇 "abandon" "放弃"   # add a card (dedupes + rejects answer leaks)
 python cli.py due                           # what's due today (includes new-card budget)
 python cli.py due --max-new 5 --max-review 20    # override new/review caps
 python cli.py review 1 5                    # submit a rating (0-5)
+python cli.py review 1 2 --idem abc-123     # retry-safe with an idempotency key
+python cli.py history 1                     # full review trail for one card
 python cli.py stats                         # statistics
 python cli.py export                        # export JSON backup
 python cli.py import backup.json            # import (dedupes)
@@ -166,10 +168,11 @@ python cli.py install-skill                 # sync SKILL.md into a skills dir
 | Tool | Purpose |
 |---|---|
 | `deck_create` / `deck_list` | Create / list decks (with due counts) |
-| `card_add` / `card_add_bulk` | Add one / many cards (dedupes by content) |
+| `card_add` / `card_add_bulk` | Add one / many cards (dedupes, rejects empty, identical sides, answer leaks) |
 | `due_get` | Cards due now; new-card budget defaults to profile limit minus learned today, overridable via `max_new`/`max_review`; returns `due_total`/`new_total`/`review_total`/`new_budget_left`/`truncated` |
-| `review_submit` | Submit rating 0-5, get the new schedule; low ratings return `learning_step_retry: true` (re-test in 10 minutes) |
-| `stats_get` | Totals / state distribution / today's activity / streak / accuracy / 7-day forecast |
+| `review_submit` | Submit rating 0-5, get the new schedule; low ratings return `learning_step_retry: true` (re-test in 10 minutes); pass `idempotency_key` so retries never double-apply |
+| `history_get` | Full review trail for one card: every rating, EF/interval progression, lapse count |
+| `stats_get` | Totals / state distribution / today's activity / streak / accuracy / 7-day forecast (learning steps broken out) / most-forgotten cards |
 | `profile_get` / `profile_update` | Learner profile (daily new limit / goal / level) |
 | `export_data` / `import_data` | JSON export / import (dedupe merge) |
 
@@ -201,13 +204,15 @@ To upgrade to FSRS, just replace `srs.py::update` — callers depend only on the
 
 ```
 learn-memory/
-├── server.py      # MCP server entry (stdio, 11 tools)
+├── server.py      # MCP server entry (stdio, 12 tools)
 ├── srs.py         # SM-2 scheduling engine
 ├── db.py          # SQLite storage (WAL + busy_timeout + schema migration)
 ├── cli.py         # command-line tool (incl. install-skill)
 ├── SKILL.md       # agent teaching method (behavior guide, single source of truth)
 ├── test_srs.py    # SM-2 unit tests (10 cases)
+├── test_db.py     # storage-layer unit tests (17 cases, isolated temp DBs)
 ├── test_smoke.py  # MCP connection smoke test
+├── .github/workflows/ci.yml  # CI: unit tests on 3.10/3.12 + wheel build
 └── data/          # generated at runtime: learn.db, exports/
 ```
 
@@ -218,6 +223,7 @@ learn-memory/
 - No network requests, no telemetry, no accounts
 - Backup: copy `data/learn.db`, or `python cli.py export`
 - Concurrent access from multiple agents is safe (WAL + busy_timeout)
+- **Timestamps use the local timezone of the machine**: single-machine use only; moving between machines or changing timezones shifts day boundaries. Multi-device sync (Roadmap) will store UTC
 
 ## Roadmap
 
