@@ -53,10 +53,13 @@ def card_add_bulk(deck: str, cards: list[dict]) -> dict:
 
 
 @mcp.tool()
-def due_get(deck: str | None = None, limit: int = 50) -> dict:
-    """Get cards due for review today (including never-reviewed new cards)."""
+def due_get(deck: str | None = None, limit: int = 50,
+            max_new: int | None = None, max_review: int | None = None) -> dict:
+    """Get cards due for review now (including never-reviewed new cards).
+    New-card intake defaults to the remaining daily budget from the profile
+    (daily_new_limit minus learned today). Override with max_new/max_review."""
     with db.connect() as conn:
-        return db.due_cards(conn, deck, limit)
+        return db.due_cards(conn, deck, limit, max_new, max_review)
 
 
 @mcp.tool()
@@ -117,5 +120,9 @@ def import_data(path: str) -> dict:
         return db.import_data(conn, path)
 
 
-if __name__ == "__main__":
+def main() -> None:
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()

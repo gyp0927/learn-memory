@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "learn-memory"
+version = "0.2.0"
+description = "Spaced-repetition learning coach as an MCP server: general knowledge cards + SM-2 scheduling + AI quizzing"
+readme = "README.en.md"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.0.0"]
+
+[project.scripts]
+learn-memory = "cli:main"
+learn-memory-mcp = "server:main"
+
+[project.urls]
+Repository = "https://github.com/gyp0927/learn-memory"
+
+[tool.hatch.build.targets.wheel]
+include = ["server.py", "srs.py", "db.py", "cli.py"]

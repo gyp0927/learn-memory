@@ -20,6 +20,8 @@
 ## 特性
 
 - 🧠 **SM-2 间隔重复调度** —— 经典算法，确定性执行，FSRS 升级接口已预留
+- 🔁 **学习步骤（learning steps）** —— 新卡答错，10 分钟后当天重考（最多连续 3 次），学得快也记得牢
+- 🎯 **新卡额度程序强制** —— 每天最多 N 张新卡由 server 按今日已学量算余额，不靠 agent 自觉
 - 🤖 **任何 MCP agent 即插即用** —— Claude Code / Hermes / Cursor / 任何支持 MCP 的客户端
 - 💬 **AI 当教练** —— 现场出题、按 0-5 判分、答错即时讲解、抽样追问"为什么"
 - 📦 **本地优先** —— 零云依赖、零账号、零遥测；备份 = 复制一个文件
@@ -40,9 +42,60 @@
 
 分工：**SKILL.md 管教学法**（何时考、怎么出题、怎么判分讲解），**MCP server 管确定性的活**（存储、调度、统计）——复习日期由程序算，不由 LLM 即兴发挥。
 
+## 什么时候会触发复习？
+
+诚实说明：**skill 不是会话常驻的**。SKILL.md 描述的是"用户表达学习/复习意图时"的流程（"考考我""复习单词""今天学点什么"），agent 匹配到意图才加载它。
+
+想让它**自动**在每个会话开场提醒你有多少卡到期，配一个 SessionStart hook（Claude Code 示例，写入 `~/.claude/settings.json`）：
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python /absolute/path/to/learn-memory/cli.py due --limit 1"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+hook 的输出会注入会话上下文，agent 一开场就看到"今天 N 张到期"，自然会问你要不要开始。不配 hook 也完全可用，只是需要你主动说"考考我"。
+
 ## 快速开始
 
-### 1. 克隆并安装
+### 方式 A：uvx 一条命令（推荐，免 clone）
+
+```bash
+# 直接跑（uv 会自动装依赖）
+uvx --from git+https://github.com/gyp0927/learn-memory learn-memory-mcp
+```
+
+接入 MCP 客户端：
+
+```json
+{
+  "mcpServers": {
+    "learn-memory": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/gyp0927/learn-memory", "learn-memory-mcp"]
+    }
+  }
+}
+```
+
+Claude Code 一条命令：
+
+```bash
+claude mcp add -s user learn-memory -- uvx --from git+https://github.com/gyp0927/learn-memory learn-memory-mcp
+```
+
+### 方式 B：clone 到本地（方便改代码）
 
 ```bash
 git clone https://github.com/gyp0927/learn-memory.git
@@ -50,9 +103,7 @@ cd learn-memory
 pip install -r requirements.txt
 ```
 
-### 2. 接入你的 agent
-
-任何 MCP 客户端的通用配置：
+MCP 配置：
 
 ```json
 {
@@ -65,15 +116,22 @@ pip install -r requirements.txt
 }
 ```
 
-Claude Code 一条命令：
+Claude Code：
 
 ```bash
 claude mcp add -s user learn-memory -- python /absolute/path/to/learn-memory/server.py
 ```
 
-然后把 `SKILL.md` 放进 agent 的 skills 目录（Claude Code 为 `~/.claude/skills/learn-memory/SKILL.md`），教学法生效。
+### 安装教学法（SKILL.md）
 
-### 3. 开始学习
+```bash
+python cli.py install-skill                       # 默认装到 ~/.claude/skills/learn-memory/
+python cli.py install-skill --target <skills目录>  # 其他 agent 的 skills 目录
+```
+
+SKILL.md 以仓库为唯一来源；升级后重跑一次 `install-skill` 即可同步，不会出现两份漂移。
+
+### 开始学习
 
 ```
 你：考考我
@@ -82,7 +140,7 @@ AI：今天有 3 张待复习。第 1 张 —— abandon 是什么意思？
 AI：✓ 完全正确（评分 5，明天再见）。第 2 张 —— ephemeral？
 你：想不起来
 AI：✓ 记下来了（评分 0）。ephemeral = 短暂的、转瞬即逝的。
-    记法：ephemera 指短命的东西，-al 形容词后缀。30 秒后再考你一次。
+    记法：ephemera 指短命的东西，-al 形容词后缀。这张 10 分钟后我再考你一次。
 ```
 
 首次接入会问三个问题（每天新卡量 / 目标 / 当前水平），存进学习者画像。
@@ -90,15 +148,17 @@ AI：✓ 记下来了（评分 0）。ephemeral = 短暂的、转瞬即逝的。
 ## CLI（管理/调试）
 
 ```bash
-python cli.py init                          # 初始化数据库
-python cli.py deck add 英语词汇              # 建卡片组
-python cli.py card add 英语词汇 "abandon" "放弃"   # 加卡
-python cli.py due                           # 看今天到期
-python cli.py review 1 5                    # 提交评分（0-5）
-python cli.py stats                         # 统计
-python cli.py export                        # 导出 JSON 备份
-python cli.py import backup.json            # 导入（去重合并）
-python cli.py profile show                  # 查看画像
+python cli.py init                              # 初始化数据库
+python cli.py deck add 英语词汇                  # 建卡片组
+python cli.py card add 英语词汇 "abandon" "放弃"  # 加卡（自动去重）
+python cli.py due                               # 看今天到期（含新卡额度）
+python cli.py due --max-new 5 --max-review 20   # 覆盖新卡/复习上限
+python cli.py review 1 5                        # 提交评分（0-5）
+python cli.py stats                             # 统计
+python cli.py export                            # 导出 JSON 备份
+python cli.py import backup.json                # 导入（去重合并）
+python cli.py profile show                      # 查看画像
+python cli.py install-skill                     # 同步 SKILL.md 到 skills 目录
 ```
 
 ## MCP 工具集
@@ -106,9 +166,9 @@ python cli.py profile show                  # 查看画像
 | 工具 | 作用 |
 |---|---|
 | `deck_create` / `deck_list` | 建 / 列卡片组（含到期数） |
-| `card_add` / `card_add_bulk` | 加卡 / 批量加卡 |
-| `due_get` | 取今天到期（含从未复习的新卡） |
-| `review_submit` | 提交评分 0-5，返回新调度 |
+| `card_add` / `card_add_bulk` | 加卡 / 批量加卡（按内容去重） |
+| `due_get` | 取到期卡；新卡额度默认 = 画像日限 − 今日已学，可用 `max_new`/`max_review` 覆盖；返回 `due_total`/`new_total`/`review_total`/`new_budget_left`/`truncated` |
+| `review_submit` | 提交评分 0-5，返回新调度；低分卡返回 `learning_step_retry: true`（10 分钟后重考） |
 | `stats_get` | 总数 / 掌握分布 / 今日活动 / 连续天数 / 正确率 / 7 天预测 |
 | `profile_get` / `profile_update` | 学习者画像（日新卡量 / 目标 / 水平） |
 | `export_data` / `import_data` | JSON 导出 / 导入（按内容去重合并） |
@@ -122,6 +182,8 @@ EF' = EF + (0.1 - (5-q) × (0.08 + (5-q) × 0.02))    # 易度因子，下限 1.
 间隔：第 1 次成功 1 天 → 第 2 次 6 天 → 之后 interval × EF'
 评分 < 3：repetitions 归零、间隔重置 1 天（lapse）
 ```
+
+学习步骤：新卡或学习期卡片评分 < 3 时，不直接按天调度，而是 **10 分钟后**重新到期（当天最多连续 3 次），通过（≥3 分）后才进入正常的按天 SM-2 排队。
 
 状态机：
 
@@ -141,9 +203,10 @@ new ──首次评分──→ learning ──间隔 > 21 天──→ mastered
 learn-memory/
 ├── server.py      # MCP server 入口（stdio，11 个工具）
 ├── srs.py         # SM-2 调度引擎
-├── db.py          # SQLite 存储层
-├── cli.py         # 命令行工具
-├── SKILL.md       # agent 教学法（行为指南）
+├── db.py          # SQLite 存储层（WAL + busy_timeout + schema 迁移）
+├── cli.py         # 命令行工具（含 install-skill）
+├── SKILL.md       # agent 教学法（行为指南，唯一来源）
+├── test_srs.py    # SM-2 单元测试（10 用例）
 ├── test_smoke.py  # MCP 连接冒烟测试
 └── data/          # 运行时生成：learn.db、exports/
 ```
@@ -151,8 +214,10 @@ learn-memory/
 ## 数据与隐私
 
 - 所有数据在本机 `data/learn.db`（SQLite 单文件）
+- 数据目录可用环境变量 `LEARN_MEMORY_DATA_DIR` 改到别处
 - 无网络请求、无遥测、无账号体系
 - 备份：复制 `data/learn.db`，或 `python cli.py export`
+- 多 agent 并发访问已用 WAL + busy_timeout 兜底
 
 ## Roadmap
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 import db
 
@@ -49,7 +50,17 @@ def cmd_card(args) -> None:
 
 def cmd_due(args) -> None:
     with db.connect() as conn:
-        _out(db.due_cards(conn, args.deck, args.limit))
+        _out(db.due_cards(conn, args.deck, args.limit, args.max_new, args.max_review))
+
+
+def cmd_install_skill(args) -> None:
+    """Copy SKILL.md into an agent's skills directory (single source of truth is the repo)."""
+    import shutil
+    target_dir = Path(args.target).expanduser() / "learn-memory"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    src = db.BASE_DIR / "SKILL.md"
+    shutil.copy2(src, target_dir / "SKILL.md")
+    _out({"installed": str(target_dir / "SKILL.md"), "source": str(src)})
 
 
 def cmd_review(args) -> None:
@@ -108,6 +119,8 @@ def main() -> None:
     due = sub.add_parser("due")
     due.add_argument("--deck", default=None)
     due.add_argument("--limit", type=int, default=50)
+    due.add_argument("--max-new", type=int, default=None)
+    due.add_argument("--max-review", type=int, default=None)
 
     review = sub.add_parser("review")
     review.add_argument("card_id", type=int)
@@ -128,11 +141,14 @@ def main() -> None:
     profile.add_argument("--goal", default=None)
     profile.add_argument("--level", default=None)
 
+    iskill = sub.add_parser("install-skill", help="copy SKILL.md into an agent skills dir")
+    iskill.add_argument("--target", default="~/.claude/skills")
+
     args = p.parse_args()
     handlers = {
         "init": cmd_init, "deck": cmd_deck, "card": cmd_card, "due": cmd_due,
         "review": cmd_review, "stats": cmd_stats, "export": cmd_export,
-        "import": cmd_import, "profile": cmd_profile,
+        "import": cmd_import, "profile": cmd_profile, "install-skill": cmd_install_skill,
     }
     try:
         handlers[args.cmd](args)
