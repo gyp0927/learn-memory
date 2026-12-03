@@ -18,6 +18,8 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Unit tests
-        run: python -m unittest test_srs test_db -v
+        run: python -m unittest discover -p "test_*.py" -v
+      - name: MCP smoke test
+        run: python test_smoke.py
       - name: Build wheel
         run: pip wheel . -w dist --no-deps

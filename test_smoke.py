@@ -48,4 +48,5 @@ async def main() -> None:
             print("profile types OK, daily_new_limit =", prof["daily_new_limit"])
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
